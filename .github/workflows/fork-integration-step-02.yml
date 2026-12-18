@@ -1,0 +1,44 @@
+name: Fork integration step 02
+on:
+  push:
+    branches: ['integration/check-step-02']
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 755008b5eadb6d8464b71062a33e0d7f7bc24ac5
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Verify integration ancestry and delta
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "755008b5eadb6d8464b71062a33e0d7f7bc24ac5"
+          test "$(git rev-parse HEAD^1)" = "0dcac637a3393a8883758496def0845cdbc8fd50"
+          test "$(git rev-parse HEAD^2)" = "4cbabf45adafc06694833229755a12cbc1a5d55d"
+          git diff --check "0dcac637a3393a8883758496def0845cdbc8fd50" HEAD
+          python3 - <<'PY'
+          import subprocess
+          git=lambda *a: subprocess.check_output(['git', *a])
+          expected=set(git('diff','--name-only','a8d8c0835c8cba42fb66f9563619f4fd130c3681','4cbabf45adafc06694833229755a12cbc1a5d55d').decode().splitlines())-{'README.md'}
+          actual=set(git('diff','--name-only','HEAD^1','HEAD').decode().splitlines())
+          assert len(expected)==14 and actual==expected
+          for p in actual:
+              assert git('show','HEAD:'+p)==git('show','HEAD^2:'+p), p
+          assert git('show','HEAD:README.md')==git('show','HEAD^1:README.md')
+          print('Fork README preserved; all 14 expected paths match upstream checkpoint.')
+          PY
+      - name: Install pinned Rust and protobuf compiler
+        run: |
+          toolchain="$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)"
+          rustup toolchain install "$toolchain" --profile minimal --component rustfmt
+          sudo tools/ci-apt-install.sh protobuf-compiler libprotobuf-dev
+      - name: Check formatting and compile affected packages
+        run: |
+          cargo fmt --all -- --check
+          cargo check --locked -p rchain-casper -p rchain-models
