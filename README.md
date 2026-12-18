@@ -139,3 +139,6 @@ This is my contribution-facing fork of [the RChain Rust node](https://github.com
 - [Existing license](LICENSE)
 
 The inherited node, shared mathematical foundations and work by other contributors remain upstream work. This page is the record of my additions, experiments and reviews, with their current evidence boundaries.
+
+
+Upstream reference: [Models of computation](docs/src/rholang/models-of-computation.md).
