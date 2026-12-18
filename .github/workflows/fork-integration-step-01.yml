@@ -1,0 +1,35 @@
+name: Fork integration step 01
+on:
+  push:
+    branches: ['integration/check-step-01']
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 0dcac637a3393a8883758496def0845cdbc8fd50
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify preserved history and documentation-only resolution
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "0dcac637a3393a8883758496def0845cdbc8fd50"
+          test "$(git rev-parse HEAD^1)" = "35c8c30891de43d3bcda3863e233af462434753d"
+          test "$(git rev-parse HEAD^2)" = "a8d8c0835c8cba42fb66f9563619f4fd130c3681"
+          git diff --check "35c8c30891de43d3bcda3863e233af462434753d" HEAD
+          python3 - <<'PY'
+          import pathlib, subprocess
+          git=lambda *a: subprocess.check_output(['git', *a])
+          allowed={'README.md','docs/src/SUMMARY.md','docs/src/rholang/models-of-computation.md'}
+          assert set(git('diff','--name-only','HEAD^1','HEAD').decode().splitlines())==allowed
+          path='docs/src/rholang/models-of-computation.md'
+          for item in (path, 'docs/src/SUMMARY.md'):
+              assert pathlib.Path(item).read_bytes() == git('show', 'HEAD^2:'+item)
+          assert pathlib.Path('README.md').read_bytes() == git('show','HEAD^1:README.md') + b'\n\nUpstream reference: [Models of computation](docs/src/rholang/models-of-computation.md).\n'
+          print('Fork README preserved; upstream guide and index match; only documentation changed.')
+          PY
