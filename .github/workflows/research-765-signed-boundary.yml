@@ -1,0 +1,35 @@
+name: Fork 765 signed Casper boundary (synthetic)
+on:
+  push:
+    branches: ['research/765-signed-boundary']
+permissions:
+  contents: read
+jobs:
+  signed:
+    if: github.repository == 'aixaria0/rchain-rust'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Apply synthetic schedule to disposable checkout
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v protoc; then sudo bash tools/ci-apt-install.sh protobuf-compiler libprotobuf-dev; fi
+          python3 tools/n765/casper_ci_inject.py
+          python3 tools/n765/signed_ci_inject.py
+          git diff --exit-code -- models/src/block_version.rs
+          cat tools/n765/signed_boundary.rs >> casper/tests/recovery_replay.rs
+      - name: Propose and independently validate signed blocks
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --locked -p rchain-casper --test recovery_replay n765_signed_blocks_cross_boundary_on_an_independent_receiver -- --nocapture 2>&1 | tee "$RUNNER_TEMP/n765-signed.log"
+          for entry in "8 version=1 readers=0" "9 version=1 readers=1" "10 version=2 readers=2" "11 version=2 readers=1"; do
+            test "$(grep -Fxc "N765 SIGNED PASS height=$entry" "$RUNNER_TEMP/n765-signed.log")" = 1
+          done
