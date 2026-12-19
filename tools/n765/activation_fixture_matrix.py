@@ -12,10 +12,9 @@ new="""                    let mode = match std::env::var("N765_SCHEDULER").unwr
                         other => panic!("unexpected scheduler {other}"),
                     };
                     let batch = std::env::var("N765_BATCH").unwrap() == "1";
-                    let source_rt = common::n765_build_runtime_manager(mode, false).await
-                        .with_batch_policy(rchain_casper::runtime_manager::BatchPolicy {
-                            enabled: batch, verify: true, max_batch: 4,
-                        })
+                    // Qualify resuming an existing chain. Genesis itself is kept on the
+                    // established sequential bootstrap path.
+                    let source_rt = common::n765_build_runtime_manager(EffectMode::Sequential, false).await
                         .with_genesis_pos(pos.clone()).with_genesis_vaults(config.vaults.clone());
                     println!("N765 ACTIVATION CONFIG scheduler={mode:?} verify_batch={batch}");"""
 assert s.count(old)==1
@@ -71,4 +70,24 @@ p.write_text(s)
 p=Path("tools/n765/activation_sidecar.rs")
 s=p.read_text().replace("use rchain_casper::runtime_manager::n765_version_at;", "use rchain_models::block_version::version_at;")
 s=s.replace("n765_version_at(height)", "version_at(height)").replace(".n765_fork_block_replay(", ".fork_block_replay_runtime(")
+p.write_text(s)
+
+p=Path("tools/n765/activation_signed.rs")
+s=p.read_text()
+old="                    let domain = ChainDomain::from_genesis_hash(&genesis.block_hash);"
+assert s.count(old)==1
+s=s.replace(old,"""                    let genesis_root = Blake2b256Hash::from_byte_array(genesis.post_state_hash.as_bytes());
+                    let play = source_rt.fork_play_runtime_with_mode(genesis_root, mode).await.unwrap();
+                    let replay = source_rt.fork_replay_runtime(genesis_root).await.unwrap();
+                    let source_rt = RuntimeManager::new(
+                        play, replay, source_rt.get_history_repo().clone(),
+                        source_rt.get_mergeable_store().clone(),
+                        source_rt.get_native_changes_store().clone(),
+                        mode,
+                    ).with_genesis_pos(source_rt.genesis_pos().clone())
+                     .with_genesis_vaults(config.vaults.clone())
+                     .with_batch_policy(rchain_casper::runtime_manager::BatchPolicy {
+                        enabled: batch, verify: true, max_batch: 4,
+                     });
+                    let domain = ChainDomain::from_genesis_hash(&genesis.block_hash);""")
 p.write_text(s)
