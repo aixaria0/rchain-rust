@@ -56,4 +56,35 @@ async fn n765_dev_mode_preserves_waiting_and_replays() {
     replay.check_replay_data().await.unwrap();
     assert_eq!(replay.create_checkpoint().await.unwrap().root, after.root);
     println!("N765 DEV FIXED PASS: two receipts, zero waiters, retained datum, same replay root");
+
+    // The correction also applies to ordinary consuming readers. One subsequent publish
+    // must reach each waiter without treating either message as a retained peek.
+    let linear = chan("n765-linear");
+    let registered = play.evaluate(
+        r#"for (@x <- @"n765-linear") { @"n765-linear-a"!(x) } | for (@y <- @"n765-linear") { @"n765-linear-b"!(y) }"#,
+        &rand,
+    ).await.unwrap();
+    assert!(registered.succeeded(), "{:?}", registered.errors);
+    let mut previous = play.create_checkpoint().await.unwrap().root;
+    for (source, waiting) in [(r#"@"n765-linear"!(17)"#, 1), (r#"@"n765-linear"!(23)"#, 0)] {
+        let result = play.evaluate(source, &rand).await.unwrap();
+        assert!(result.succeeded(), "{:?}", result.errors);
+        assert!(play.get_data_par(&linear).await.unwrap().is_empty());
+        assert_eq!(play.get_continuation_par(&[linear.clone()]).await.unwrap().len(), waiting);
+        let point = play.create_checkpoint().await.unwrap();
+        replay.reset(previous).await.unwrap();
+        replay.rig(point.log.clone()).await;
+        let result = replay.evaluate(source, &rand).await.unwrap();
+        assert!(result.succeeded(), "{:?}", result.errors);
+        replay.check_replay_data().await.unwrap();
+        assert_eq!(replay.create_checkpoint().await.unwrap().root, point.root);
+        previous = point.root;
+    }
+    let a = play.get_data_par(&chan("n765-linear-a")).await.unwrap();
+    let b = play.get_data_par(&chan("n765-linear-b")).await.unwrap();
+    assert_eq!((a.len(), b.len()), (1, 1));
+    let v17 = from_expr(Expr::GInt(17));
+    let v23 = from_expr(Expr::GInt(23));
+    assert!((a[0] == v17 && b[0] == v23) || (a[0] == v23 && b[0] == v17));
+    println!("N765 DEV LINEAR PASS: two consumed messages, two receipts, same replay roots");
 }

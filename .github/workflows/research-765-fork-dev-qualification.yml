@@ -53,3 +53,13 @@ jobs:
           grep -Fx 'N765 DEV FIXED PASS: two receipts, zero waiters, retained datum, same replay root' "$RUNNER_TEMP/n765-candidate.log"
           grep -E 'Compiling rchain-rspace.*exact-dev/rspace' "$RUNNER_TEMP/n765-dev.log"
           grep -E 'Compiling rchain-rspace.*probe/rspace' "$RUNNER_TEMP/n765-candidate.log"
+          grep -Fx 'N765 DEV LINEAR PASS: two consumed messages, two receipts, same replay roots' "$RUNNER_TEMP/n765-candidate.log"
+      - name: Check RSpace, persistent readers, and scheduled matches
+        working-directory: probe
+        shell: bash
+        run: |
+          set -euo pipefail
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/n765-candidate-target"
+          cargo test --locked -p rchain-rspace --lib -- --test-threads=2
+          cargo test --locked -p rchain-rholang --test execution peek_and_persistent_work
+          cargo test --locked -p rchain-rholang --test execution a_message_queue_built_on_peeks_delivers_every_item
