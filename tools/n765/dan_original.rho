@@ -1,0 +1,3 @@
+new stdout(`rho:io:stdout`), ex1 in {
+  for (@a <<- ex1) { stdout!("A") } | for (@a <<- ex1) { stdout!("B") } | new n in { ex1!(*n) }
+}

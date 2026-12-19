@@ -1,0 +1,90 @@
+name: Rholo #765 Dan example and controls
+on:
+  push:
+    branches: ['research/765-rholo-dev-dan']
+permissions:
+  contents: read
+jobs:
+  rhocheck:
+    if: github.repository == 'aixaria0/rchain-rust'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [upstream, default, preserve]
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: candidate
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: rhovision-org/rholo
+          ref: bf6a71fff5d2db5fa389308ad95b0922cc74b457
+          path: upstream
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: dckc/js2rho
+          ref: 127d4495535d499c11bde999f46cd4f4cabe5ccd
+          path: js
+          sparse-checkout: tools/rhocheck
+          persist-credentials: false
+      - name: Pin Rholo and rhocheck sources
+        shell: bash
+        working-directory: js/tools/rhocheck
+        env:
+          MODE: ${{ matrix.mode }}
+        run: |
+          set -euo pipefail
+          test "$(git -C "$GITHUB_WORKSPACE/upstream" rev-parse HEAD)" = bf6a71fff5d2db5fa389308ad95b0922cc74b457
+          test "$(git -C "$GITHUB_WORKSPACE/candidate" rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD)" = 127d4495535d499c11bde999f46cd4f4cabe5ccd
+          rustup toolchain install 1.95.0 --profile minimal
+          if ! command -v protoc; then sudo bash "$GITHUB_WORKSPACE/upstream/tools/ci-apt-install.sh" protobuf-compiler libprotobuf-dev; fi
+          python3 - <<'PY'
+          import json, os, pathlib
+          base = pathlib.Path(os.environ["GITHUB_WORKSPACE"]) / ("upstream" if os.environ["MODE"] == "upstream" else "candidate")
+          f = pathlib.Path("Cargo.toml")
+          s = f.read_text()
+          for name in ("rholang", "models", "rspace", "shared", "crypto"):
+              old = f'rchain-{name} = {{ git = "https://github.com/rhovision-org/rholo", rev = "bf6a71fff5d2db5fa389308ad95b0922cc74b457" }}'
+              assert s.count(old) == 1, name
+              s = s.replace(old, f'rchain-{name} = {{ path = {json.dumps(str(base / name))} }}')
+          f.write_text(s)
+          if os.environ["MODE"] == "preserve":
+              main = pathlib.Path("src/main.rs")
+              text = main.read_text()
+              original = 'let (play, _replay) = RSpace::create_with_replay(history.clone(), hot, Arc::new(RhoMatch));'
+              explicit = 'let play = Arc::new(RSpace::new(history.clone(), hot, Arc::new(RhoMatch)).with_join_cleanup_mode(rchain_rspace::rspace::JoinCleanupMode::PreserveWaiting));'
+              assert text.count(original) == 1
+              main.write_text(text.replace(original, explicit))
+          PY
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/rhocheck-$MODE"
+          cargo +1.95.0 metadata --format-version 1 > "$RUNNER_TEMP/rhocheck-metadata.json"
+          python3 - <<'PY'
+          import json, os, pathlib
+          root = pathlib.Path(os.environ["GITHUB_WORKSPACE"]) / ("upstream" if os.environ["MODE"] == "upstream" else "candidate")
+          packages = json.loads((pathlib.Path(os.environ["RUNNER_TEMP"]) / "rhocheck-metadata.json").read_text())["packages"]
+          for name in ("rholang", "models", "rspace", "shared", "crypto"):
+              matches = [p for p in packages if p["name"] == f"rchain-{name}"]
+              assert len(matches) == 1 and matches[0]["source"] is None, name
+              assert pathlib.Path(matches[0]["manifest_path"]).resolve() == (root / name / "Cargo.toml").resolve(), name
+          print("N765 DAN BOUND:", root, os.environ["MODE"])
+          PY
+          cargo +1.95.0 build --locked --bin rhocheck
+          if [ "$MODE" != preserve ]; then git diff --exit-code -- src/main.rs; fi
+      - name: Check four exact cases through the CLI
+        shell: bash
+        env:
+          MODE: ${{ matrix.mode }}
+        run: |
+          set -euo pipefail
+          python3 candidate/tools/n765/dan_check.py "$MODE" "$RUNNER_TEMP/rhocheck-$MODE/debug/rhocheck" candidate/tools/n765/dan_original.rho | tee "$RUNNER_TEMP/dan-$MODE.log"
+          for test in nested literal outer-name sequenced; do
+            test "$(grep -Fxc "N765 DAN PASS $MODE $test 10/10" "$RUNNER_TEMP/dan-$MODE.log")" = 1
+          done
