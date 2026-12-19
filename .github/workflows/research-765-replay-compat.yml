@@ -1,0 +1,57 @@
+name: Fork 765 historical replay check
+on:
+  push:
+    branches: ['research/765-replay-compat']
+permissions:
+  contents: read
+jobs:
+  replay:
+    if: github.repository == 'aixaria0/rchain-rust'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: harness
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: bf6a71fff5d2db5fa389308ad95b0922cc74b457
+          path: old
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 51bb5ca4284cc8a3b358617aabebaed37a53bf53
+          path: candidate
+          persist-credentials: false
+      - name: Confirm pins and prepare native test
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C old rev-parse HEAD)" = "bf6a71fff5d2db5fa389308ad95b0922cc74b457"
+          test "$(git -C candidate rev-parse HEAD)" = "51bb5ca4284cc8a3b358617aabebaed37a53bf53"
+          if ! command -v protoc; then sudo bash candidate/tools/ci-apt-install.sh protobuf-compiler libprotobuf-dev; fi
+          printf '("", "", Vec::new())\n' > "$RUNNER_TEMP/n765-legacy.rs"
+          export N765_FIXTURE="$RUNNER_TEMP/n765-legacy.rs"
+          echo "N765_FIXTURE=$N765_FIXTURE" >> "$GITHUB_ENV"
+          echo "CARGO_TARGET_DIR=$RUNNER_TEMP/n765-target" >> "$GITHUB_ENV"
+          cat harness/tools/n765/history_probe.rs >> old/rholang/tests/execution.rs
+          cat harness/tools/n765/history_probe.rs >> candidate/rholang/tests/execution.rs
+      - name: Record legacy trace and verify same-version replay
+        working-directory: old
+        shell: bash
+        run: |
+          set -euo pipefail
+          N765_MODE=legacy cargo test --locked -p rchain-rholang --test execution n765_compare_legacy_trace_and_root -- --nocapture 2>&1 | tee "$RUNNER_TEMP/n765-old.log"
+          grep '^N765 legacy self replay matches ' "$RUNNER_TEMP/n765-old.log"
+          sha256sum "$N765_FIXTURE"
+      - name: Replay the exact legacy trace on the candidate
+        working-directory: candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          N765_MODE=candidate cargo test --locked -p rchain-rholang --test execution n765_compare_legacy_trace_and_root -- --nocapture 2>&1 | tee "$RUNNER_TEMP/n765-candidate.log"
+          grep -E '^N765 compatibility=(root_matches|root_differs|trace_refusal|execution_refusal)' "$RUNNER_TEMP/n765-candidate.log"
