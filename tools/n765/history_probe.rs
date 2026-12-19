@@ -30,14 +30,21 @@ async fn n765_compare_legacy_trace_and_root() {
     let (rt, rr) = build_runtime_pair().await;
     let rng = fixed_rand();
     let fixture_path = std::env::var("N765_FIXTURE").unwrap();
-    let prep = r#"for (@x <- @"app-stream") { @"alpha"!(x) } | for (@y <- @"app-stream") { @"beta"!(y) }"#;
+    let prep = r#"for (@x <<- @"app-stream") { @"alpha"!(x) } | for (@y <<- @"app-stream") { @"beta"!(y) }"#;
     let publish = r#"@"app-stream"!(42)"#;
     let res = rt.evaluate(prep, &rng).await.unwrap();
     assert!(res.succeeded(), "{:?}", res.errors);
+    assert_eq!(rt.get_continuation_par(&[chan("app-stream")]).await.unwrap().len(), 2);
     let pre = rt.create_checkpoint().await.unwrap();
     if std::env::var("N765_MODE").unwrap() == "legacy" {
         let res = rt.evaluate(publish, &rng).await.unwrap();
         assert!(res.succeeded(), "{:?}", res.errors);
+        let alpha = rt.get_data_par(&chan("alpha")).await.unwrap().len();
+        let beta = rt.get_data_par(&chan("beta")).await.unwrap().len();
+        let datum = rt.get_data_par(&chan("app-stream")).await.unwrap().len();
+        let pending = rt.get_continuation_par(&[chan("app-stream")]).await.unwrap().len();
+        assert_eq!((alpha + beta, datum, pending), (1, 1, 1));
+        println!("N765 captured legacy peeks: results={} data={} pending={}", alpha+beta, datum, pending);
         let post = rt.create_checkpoint().await.unwrap();
         rr.reset(pre.root).await.unwrap();
         rr.rig(post.log.clone()).await;
