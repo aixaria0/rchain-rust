@@ -28,10 +28,11 @@ jobs:
         shell: bash
         run: |
           set -uo pipefail
+          set +e
           cargo test --locked -p rchain-node --test standalone_kill n765_loopback_peer_restarts_before_synthetic_boundary -- --nocapture 2>&1 | tee "$RUNNER_TEMP/n765-restart.log"
           code=$?
           if [ "$code" -ne 0 ]; then
-            for f in /tmp/rchain-it-n765-*/*.log; do
+            for f in "${TMPDIR:-/tmp}"/rchain-it-n765-*/*.log; do
               [ ! -f "$f" ] || { printf '\n==== %s ====\n' "$f"; tail -60 "$f"; }
             done
             exit "$code"

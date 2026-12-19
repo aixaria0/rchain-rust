@@ -31,6 +31,26 @@ fn n765_spawn_loopback(
     ChildGuard(Some(command.spawn().expect("spawn isolated rnode")))
 }
 
+// Copy only closed LMDB data files from the disposable sender. Never copy lock files,
+// TLS identities, validator keys, or the observer's configuration.
+fn n765_seed_store(src: &Path, dst: &Path) -> usize {
+    let mut copied = 0;
+    for entry in std::fs::read_dir(src).unwrap() {
+        let entry = entry.unwrap();
+        let kind = entry.file_type().unwrap();
+        let to = dst.join(entry.file_name());
+        if kind.is_dir() {
+            std::fs::create_dir_all(&to).unwrap();
+            copied += n765_seed_store(&entry.path(), &to);
+        } else if kind.is_file() && entry.file_name() == "data.mdb" {
+            assert!(!to.exists(), "only a fresh receiver may be seeded");
+            std::fs::copy(entry.path(), to).unwrap();
+            copied += 1;
+        }
+    }
+    copied
+}
+
 async fn n765_at_height(
     client: &reqwest::Client, base: &str, h: i64, node: &mut ChildGuard, log: &Path,
 ) -> Value {
@@ -108,8 +128,8 @@ fn n765_loopback_peer_restarts_before_synthetic_boundary() {
         let pin = genesis_hash(&client, &a, &mut producer, &alog).await;
         let domain = ChainDomain::from_hex(&pin).unwrap();
         let pk = PrivateKey::new(base16::decode(common::VALIDATOR_PRIV_HEX).unwrap());
-        let deploy = GrpcDeployService::connect("127.0.0.1", i32::from(ap[5]), 16 * 1024 * 1024).await.unwrap();
-        let propose = GrpcProposeService::connect("127.0.0.1", i32::from(ap[2]), 16 * 1024 * 1024).await.unwrap();
+        let mut deploy = GrpcDeployService::connect("127.0.0.1", i32::from(ap[5]), 16 * 1024 * 1024).await.unwrap();
+        let mut propose = GrpcProposeService::connect("127.0.0.1", i32::from(ap[2]), 16 * 1024 * 1024).await.unwrap();
         let observer_config = Some((&*peer_config, pin.as_str(), &*peer_bonds, &*peer_wallets));
         let mut observer = None;
         let mut last_root = String::new();
@@ -140,13 +160,25 @@ fn n765_loopback_peer_restarts_before_synthetic_boundary() {
                 assert_eq!(ab["preStateHash"].as_str(), Some(last_root.as_str()));
             }
 
-            // Start the non-voting observer after there is a checkpoint to join.
+            // Seed at height 3, before the #765 probe. This tests live communication and
+            // restart, not how a fresh observer obtains a checkpoint certificate.
             if h == 3 {
-                wait_anchor(&client, &a, 1).await;
-                observer = Some(n765_spawn_loopback(&bd, &blog, bp, &uri, None, observer_config));
+                drop(producer);
+                let copied = n765_seed_store(&ad, &bd);
+                assert!(copied > 0, "offline seed must contain real databases");
+                producer = n765_spawn_loopback(&ad, &alog, ap, &uri, Some((bonds, wallets, &key)), None);
+                wait_http(&client, &a).await;
+                assert_eq!(genesis_hash(&client, &a, &mut producer, &alog).await, pin);
+                deploy = GrpcDeployService::connect("127.0.0.1", i32::from(ap[5]), 16 * 1024 * 1024).await.unwrap();
+                propose = GrpcProposeService::connect("127.0.0.1", i32::from(ap[2]), 16 * 1024 * 1024).await.unwrap();
+                let mut peer = n765_spawn_loopback(&bd, &blog, bp, &uri, None, observer_config);
                 wait_http(&client, &b).await;
-                assert_eq!(genesis_hash(&client, &b, observer.as_mut().unwrap(), &blog).await, pin);
-                println!("N765 LOOPBACK joined");
+                assert_eq!(genesis_hash(&client, &b, &mut peer, &blog).await, pin);
+                let seeded = n765_at_height(&client, &b, 3, &mut peer, &blog).await;
+                assert_eq!(seeded["blockHash"].as_str(), Some(block_hash));
+                assert_eq!(seeded["postStateHash"].as_str(), Some(root));
+                observer = Some(peer);
+                println!("N765 LOOPBACK seeded height=3 databases={copied}");
             }
             if h >= 4 {
                 let active_log = if h >= 10 { &rlog } else { &blog };
