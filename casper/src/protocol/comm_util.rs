@@ -214,17 +214,108 @@ impl CommUtil {
 
     // --- CommUtil syntax extensions (port of `CommUtilOps`) --------------------------------
 
-    /// Broadcast a block hash to peers (port of `sendBlockHash`).
+    /// Advertise an accepted block hash to the current peers.
+    ///
+    /// Unlike general best-effort broadcasts, a block-hash advertisement affects
+    /// whether peers can acquire the next justification. The transport returns one
+    /// outcome per target; silently discarding those results and logging "sent"
+    /// turns a failed handoff into a false liveness signal. Retry each failed or
+    /// unreported target once, with a bounded timeout, without altering the
+    /// block, sender, network id, quorum or any finality rule.
     pub async fn send_block_hash(&self, hash: &BlockHash, block_creator: &[u8]) {
-        let msg = BlockHashMessage {
+        let block_hash = hash.to_hex();
+        let packet = BlockHashMessageSerde.mk_packet(&BlockHashMessage {
             block_hash: *hash,
             block_creator: block_creator.to_vec(),
+        });
+        let peers = {
+            let connections = self.connections.read().await;
+            random_connections(&connections, self.conf.max_num_of_connections)
         };
-        let packet = BlockHashMessageSerde.mk_packet(&msg);
-        self.send_to_peers(&packet, None).await;
+        let message = protocol_helper::packet(&self.conf.local, &self.conf.network_id, packet);
+        let outcomes = self.transport.broadcast(&peers, message.clone()).await;
+
+        if outcomes.len() != peers.len() {
+            self.log.warn(
+                self.log_source,
+                &format!(
+                    "Block hash {block_hash}: broadcast returned {} outcomes for {} peers; missing outcomes require retry, not inferred success",
+                    outcomes.len(),
+                    peers.len()
+                ),
+            );
+        }
+        let mut initially_accepted = 0usize;
+        let mut retry_accepted = 0usize;
+        let mut not_delivered = 0usize;
+        // Failed peers are independent: awaiting retries serially would turn
+        // N dead peers into N * 2 seconds of processor head-of-line blocking.
+        // A bounded JoinSet keeps the worst-case recovery delay at two seconds.
+        let mut retries = tokio::task::JoinSet::new();
+        for (index, peer) in peers.iter().enumerate() {
+            if matches!(outcomes.get(index), Some(Ok(()))) {
+                initially_accepted += 1;
+                continue;
+            }
+            if let Some(Err(error)) = outcomes.get(index) {
+                self.log.warn(
+                    self.log_source,
+                    &format!(
+                        "Block hash {block_hash}: initial handoff to {} failed: {error}",
+                        peer.endpoint.host
+                    ),
+                );
+            }
+            let transport = self.transport.clone();
+            let retry_peer = peer.clone();
+            let retry_message = message.clone();
+            retries.spawn(async move {
+                let outcome = tokio::time::timeout(
+                    Duration::from_secs(2),
+                    transport.send(&retry_peer, retry_message),
+                )
+                .await;
+                (retry_peer, outcome)
+            });
+        }
+        while let Some(joined) = retries.join_next().await {
+            match joined {
+                Ok((_, Ok(Ok(())))) => retry_accepted += 1,
+                Ok((peer, Ok(Err(error)))) => {
+                    not_delivered += 1;
+                    self.log.warn(
+                        self.log_source,
+                        &format!(
+                            "Block hash {block_hash}: retry to {} failed: {error}",
+                            peer.endpoint.host
+                        ),
+                    );
+                }
+                Ok((peer, Err(_))) => {
+                    not_delivered += 1;
+                    self.log.warn(
+                        self.log_source,
+                        &format!(
+                            "Block hash {block_hash}: retry to {} timed out",
+                            peer.endpoint.host
+                        ),
+                    );
+                }
+                Err(error) => {
+                    not_delivered += 1;
+                    self.log.warn(
+                        self.log_source,
+                        &format!("Block hash {block_hash}: retry task failed: {error}"),
+                    );
+                }
+            }
+        }
         self.log.info(
             self.log_source,
-            &format!("Sent hash {} to peers", hash.to_hex()),
+            &format!(
+                "Block hash {block_hash}: transport accepted {initially_accepted} initial, {retry_accepted} retry; {not_delivered} failed of {} peers (transport acceptance is not remote DAG admission)",
+                peers.len()
+            ),
         );
     }
 
@@ -246,6 +337,76 @@ impl CommUtil {
         self.send_to_peers(&packet, None).await;
         self.log
             .info(self.log_source, "Requested fork tip from peers");
+    }
+
+    /// Retry until an authenticated nonempty LFS reply is admitted, not just sent.
+    /// Startup must keep routing packets concurrently with this bounded future.
+    pub async fn request_initial_fringe(
+        &self,
+        trim_state: bool,
+        anchor: Option<BlockHash>,
+        received: Arc<tokio::sync::Notify>,
+    ) -> Result<(), String> {
+        self.request_initial_fringe_with_policy(
+            trim_state,
+            anchor,
+            received,
+            Duration::from_secs(10),
+            MAX_BOOTSTRAP_RETRIES,
+        )
+        .await
+    }
+
+    async fn request_initial_fringe_with_policy(
+        &self,
+        trim_state: bool,
+        anchor: Option<BlockHash>,
+        received: Arc<tokio::sync::Notify>,
+        interval: Duration,
+        attempts: u32,
+    ) -> Result<(), String> {
+        let bootstrap = self
+            .conf
+            .bootstrap
+            .as_ref()
+            .ok_or_else(|| StandaloneNodeSendToBootstrapError.to_string())?;
+        let packet = FinalizedFringeRequestSerde.mk_packet(&FinalizedFringeRequest {
+            identifier: String::new(),
+            trim_state,
+            include_fringe_metadata: true,
+            anchor,
+        });
+        let msg = protocol_helper::packet(&self.conf.local, &self.conf.network_id, packet);
+        // A stored notify_one permit also covers admission before this future is polled.
+        let response = received.notified();
+        tokio::pin!(response);
+        for attempt in 1..=attempts {
+            tokio::select! {
+                biased;
+                _ = &mut response => return Ok(()),
+                outcome = tokio::time::timeout(interval, self.transport.send(bootstrap, msg.clone())) => {
+                    match outcome {
+                        Ok(Ok(())) => self.log.info(self.log_source, &format!(
+                            "LFS fringe request {attempt}/{attempts} sent; awaiting admitted reply from {bootstrap}"
+                        )),
+                        Ok(Err(error)) => self.log.warn(self.log_source, &format!(
+                            "LFS fringe request {attempt}/{attempts} failed: {error:?}"
+                        )),
+                        Err(_) => self.log.warn(self.log_source, &format!(
+                            "LFS fringe request {attempt}/{attempts} send timed out"
+                        )),
+                    }
+                }
+            }
+            tokio::select! {
+                biased;
+                _ = &mut response => return Ok(()),
+                _ = tokio::time::sleep(interval) => {}
+            }
+        }
+        Err(format!(
+            "LFS bootstrap supplied no authenticated nonempty fringe after {attempts} requests; refusing to enter Running"
+        ))
     }
 
     /// Request the finalized fringe from the bootstrap node (port of `requestFinalizedFringe`).
@@ -308,8 +469,12 @@ mod tests {
     struct MockTransport {
         sends: std::sync::Mutex<Vec<(PeerNode, Protocol)>>,
         broadcasts: std::sync::Mutex<Vec<(Vec<PeerNode>, Protocol)>>,
+        fail_broadcast_to: std::sync::Mutex<Option<Vec<u8>>>,
         streams: std::sync::Mutex<Vec<(Vec<PeerNode>, Blob)>>,
         fail_sends: std::sync::atomic::AtomicUsize,
+        reply_on_send: usize,
+        reply: Option<Arc<tokio::sync::Notify>>,
+        hang_send: bool,
     }
 
     impl MockTransport {
@@ -329,6 +494,14 @@ mod tests {
         async fn send(&self, peer: &PeerNode, msg: Protocol) -> CommErr<()> {
             self.sends.lock().unwrap().push((peer.clone(), msg));
             // `usize::MAX` is the "always fails" setting, and the only one that reaches the bound.
+            if self.hang_send {
+                std::future::pending::<()>().await;
+            }
+            if self.send_count() == self.reply_on_send {
+                if let Some(reply) = &self.reply {
+                    reply.notify_one();
+                }
+            }
             let remaining = self.fail_sends.load(std::sync::atomic::Ordering::SeqCst);
             if remaining > 0 {
                 self.fail_sends
@@ -343,7 +516,20 @@ mod tests {
         }
         async fn broadcast(&self, peers: &[PeerNode], msg: Protocol) -> Vec<CommErr<()>> {
             self.broadcasts.lock().unwrap().push((peers.to_vec(), msg));
-            peers.iter().map(|_| Ok(())).collect()
+            let failing = self.fail_broadcast_to.lock().unwrap().clone();
+            peers
+                .iter()
+                .map(|peer| {
+                    if failing.as_deref() == Some(peer.id.key()) {
+                        Err(rchain_comm::errors::CommError::PeerUnavailable(
+                            peer.clone(),
+                            "simulated broadcast failure".to_string(),
+                        ))
+                    } else {
+                        Ok(())
+                    }
+                })
+                .collect()
         }
         async fn stream(&self, peers: &[PeerNode], blob: Blob) {
             self.streams.lock().unwrap().push((peers.to_vec(), blob));
@@ -401,6 +587,135 @@ mod tests {
 
     fn hash(byte: u8) -> BlockHash {
         BlockHash::new([byte; 32])
+    }
+
+    #[tokio::test]
+    async fn initial_fringe_retries_an_acknowledged_request_whose_reply_was_lost() {
+        let local = peer("local", 40400);
+        let bootstrap = peer("bootstrap", 40401);
+        let received = Arc::new(tokio::sync::Notify::new());
+        let transport = Arc::new(MockTransport {
+            reply_on_send: 2,
+            reply: Some(received.clone()),
+            ..MockTransport::default()
+        });
+        let comm = comm_util_with(
+            transport.clone(),
+            conf(&local, Some(bootstrap.clone()), 10),
+            vec![],
+        );
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            comm.request_initial_fringe_with_policy(
+                true,
+                Some(hash(7)),
+                received,
+                Duration::from_millis(1),
+                3,
+            ),
+        )
+        .await
+        .expect("bounded retry")
+        .expect("second reply admitted");
+        let sends = transport.sends.lock().unwrap();
+        assert_eq!(sends.len(), 2, "send success alone must not stop retry");
+        for (peer, proto) in sends.iter() {
+            assert_eq!(peer, &bootstrap);
+            let req = FinalizedFringeRequestSerde
+                .parse_from(&unpack(proto))
+                .expect("fringe request");
+            assert!(req.trim_state);
+            assert!(req.include_fringe_metadata);
+            assert_eq!(
+                req.anchor,
+                Some(hash(7)),
+                "retry must preserve the operator anchor"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn initial_fringe_missing_reply_is_terminal_even_when_all_sends_succeed() {
+        let local = peer("local", 40400);
+        let transport = Arc::new(MockTransport::default());
+        let comm = comm_util_with(
+            transport.clone(),
+            conf(&local, Some(peer("bootstrap", 40401)), 10),
+            vec![],
+        );
+        let outcome = tokio::time::timeout(
+            Duration::from_secs(2),
+            comm.request_initial_fringe_with_policy(
+                false,
+                None,
+                Arc::new(tokio::sync::Notify::new()),
+                Duration::from_millis(1),
+                3,
+            ),
+        )
+        .await
+        .expect("no indefinite startup");
+        assert!(outcome
+            .expect_err("no reply is not success")
+            .contains("after 3 requests"));
+        assert_eq!(transport.send_count(), 3);
+    }
+
+    #[tokio::test]
+    async fn initial_fringe_admission_before_polling_is_not_lost_and_sends_nothing() {
+        let local = peer("local", 40400);
+        let transport = Arc::new(MockTransport::default());
+        let comm = comm_util_with(
+            transport.clone(),
+            conf(&local, Some(peer("bootstrap", 40401)), 10),
+            vec![],
+        );
+        let received = Arc::new(tokio::sync::Notify::new());
+        received.notify_one();
+        comm.request_initial_fringe_with_policy(false, None, received, Duration::from_millis(1), 3)
+            .await
+            .expect("stored admission permit");
+        assert_eq!(transport.send_count(), 0);
+    }
+
+    #[tokio::test]
+    async fn initial_fringe_hung_sends_exhaust_the_same_bound() {
+        let local = peer("local", 40400);
+        let transport = Arc::new(MockTransport {
+            hang_send: true,
+            ..MockTransport::default()
+        });
+        let comm = comm_util_with(
+            transport.clone(),
+            conf(&local, Some(peer("bootstrap", 40401)), 10),
+            vec![],
+        );
+        let outcome = tokio::time::timeout(
+            Duration::from_secs(2),
+            comm.request_initial_fringe_with_policy(
+                false,
+                None,
+                Arc::new(tokio::sync::Notify::new()),
+                Duration::from_millis(1),
+                3,
+            ),
+        )
+        .await
+        .expect("hung send must be bounded");
+        assert!(outcome.is_err());
+        assert_eq!(transport.send_count(), 3);
+    }
+
+    #[tokio::test]
+    async fn initial_fringe_without_bootstrap_refuses_before_sending() {
+        let local = peer("local", 40400);
+        let transport = Arc::new(MockTransport::default());
+        let comm = comm_util_with(transport.clone(), conf(&local, None, 10), vec![]);
+        assert!(comm
+            .request_initial_fringe(false, None, Arc::new(tokio::sync::Notify::new()))
+            .await
+            .is_err());
+        assert_eq!(transport.send_count(), 0);
     }
 
     #[tokio::test]
@@ -620,6 +935,64 @@ mod tests {
             ],
             "each wrapper names itself on the wire"
         );
+    }
+
+    /// A failure in a multi-peer broadcast must not be logged as blanket
+    /// success. Only the failed recipient is retried, with the same signed
+    /// network envelope and hash announcement.
+    #[tokio::test]
+    async fn block_hash_broadcast_retries_only_the_failed_peer() {
+        let local = peer("local", 40400);
+        let p0 = peer("p0", 40401);
+        let p1 = peer("p1", 40402);
+        let p2 = peer("p2", 40403);
+        let transport = Arc::new(MockTransport::default());
+        *transport.fail_broadcast_to.lock().unwrap() = Some(p1.id.key().to_vec());
+        let comm = comm_util_with(
+            transport.clone(),
+            conf(&local, None, 8),
+            vec![p0, p1.clone(), p2],
+        );
+
+        comm.send_block_hash(&hash(9), &[3u8; 65]).await;
+
+        let broadcasts = transport.broadcasts.lock().unwrap();
+        assert_eq!(broadcasts.len(), 1);
+        assert_eq!(broadcasts[0].0.len(), 3);
+        let sends = transport.sends.lock().unwrap();
+        assert_eq!(sends.len(), 1, "retry only the failed target");
+        assert_eq!(sends[0].0, p1);
+        let retried = BlockHashMessageSerde
+            .parse_from(&unpack(&sends[0].1))
+            .expect("same wire type");
+        assert_eq!(retried.block_hash, hash(9));
+        assert_eq!(retried.block_creator, vec![3u8; 65]);
+        assert_eq!(
+            sends[0].1.header.as_ref().expect("envelope").network_id,
+            "testnet"
+        );
+    }
+
+    /// A permanently unavailable peer receives at most one bounded retry;
+    /// no other validator is dropped from the broadcast.
+    #[tokio::test]
+    async fn block_hash_broadcast_does_not_retry_forever() {
+        let local = peer("local", 40400);
+        let failing = peer("failing", 40401);
+        let healthy = peer("healthy", 40402);
+        let transport = Arc::new(MockTransport::failing(usize::MAX));
+        *transport.fail_broadcast_to.lock().unwrap() = Some(failing.id.key().to_vec());
+        let comm = comm_util_with(
+            transport.clone(),
+            conf(&local, None, 8),
+            vec![failing.clone(), healthy],
+        );
+
+        comm.send_block_hash(&hash(8), &[1u8; 65]).await;
+        assert_eq!(transport.broadcasts.lock().unwrap().len(), 1);
+        let sends = transport.sends.lock().unwrap();
+        assert_eq!(sends.len(), 1, "exactly one failed retry");
+        assert_eq!(sends[0].0, failing);
     }
 
     #[tokio::test]
