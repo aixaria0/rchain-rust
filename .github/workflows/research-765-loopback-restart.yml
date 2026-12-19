@@ -23,6 +23,8 @@ jobs:
           set -euo pipefail
           if ! command -v protoc; then sudo bash tools/ci-apt-install.sh protobuf-compiler libprotobuf-dev; fi
           python3 tools/n765/casper_ci_inject.py
+          sed -i 's/from_height: 10 }/from_height: 24 }/' casper/src/runtime_manager.rs
+          grep -F 'from_height: 24' casper/src/runtime_manager.rs
           git diff --exit-code -- models/src/block_version.rs
           cat tools/n765/loopback_restart.rs >> node/tests/standalone_kill.rs
       - name: Build and verify localhost nodes across a receiver restart
@@ -39,7 +41,7 @@ jobs:
             exit "$code"
           fi
           set -e
-          grep -Fx 'N765 LOOPBACK RESTART same directory, new process, same height 9 root' "$RUNNER_TEMP/n765-restart.log"
-          for entry in "8 observations=0" "9 observations=1" "10 observations=2" "11 observations=2"; do
+          grep -Fx 'N765 LOOPBACK RESTART same directory, new process, same height 23 root' "$RUNNER_TEMP/n765-restart.log"
+          for entry in "22 observations=0" "23 observations=1" "24 observations=2" "25 observations=2"; do
             test "$(grep -Fxc "N765 LOOPBACK PASS height=$entry" "$RUNNER_TEMP/n765-restart.log")" = 1
           done
