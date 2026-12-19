@@ -39,6 +39,9 @@ jobs:
               grep -Fx 'N765 SIGNED PASS height=9 version=1 readers=1' "$log"
               grep -Fx 'N765 SIGNED PASS height=10 version=2 readers=2' "$log"
               grep -Fx 'N765 SIGNED PASS height=11 version=2 readers=1' "$log"
+              test "$(grep -c '^N765 ACTIVATION ROOT ' "$log")" = 4
+              grep '^N765 ACTIVATION ROOT ' "$log" > "$log.roots"
+              diff -u "$RUNNER_TEMP/n765-dfs-0.log.roots" "$log.roots"
               echo "N765 ACTIVATION ACCEPTED $scheduler batch=$batch"
             done
           done
@@ -85,3 +88,5 @@ jobs:
           set -e
           grep -Fx 'N765 LOOPBACK RESTART same directory, new process, same height 23 root' "$RUNNER_TEMP/n765-loopback.log"
           grep -Fx 'N765 LOOPBACK PASS height=24 observations=2' "$RUNNER_TEMP/n765-loopback.log"
+          grep -Fx 'N765 ACTIVATION EXPLORER PASS height=23' "$RUNNER_TEMP/n765-loopback.log"
+          grep -Fx 'N765 ACTIVATION EXPLORER PASS height=24' "$RUNNER_TEMP/n765-loopback.log"

@@ -187,6 +187,31 @@ fn n765_loopback_peer_restarts_before_synthetic_boundary() {
                 }
                 assert_eq!(n, expected);
                 if h >= 22 { println!("N765 LOOPBACK PASS height={h} observations={n}"); }
+
+                if h == 23 || h == 24 {
+                    // Same nested-name boundary as Dan's example; capture the replies instead of stdout.
+                    let term = r#"new ex1 in { for (@a <<- ex1) { @"out"!(1) } | for (@a <<- ex1) { @"out"!(2) } | new n in { ex1!(*n) } }"#;
+                    for pre in [false, true] {
+                        let response = client.post(format!("{b}/api/v1/explore-deploy-by-block-hash"))
+                            .json(&json!({"term":term,"blockHash":block_hash,"usePreStateHash":pre}))
+                            .send().await.unwrap();
+                        let status = response.status();
+                        let body: Value = response.json().await.unwrap();
+                        assert!(status.is_success(), "explore API at {h}: {status} {body}");
+                        assert_eq!(body["block"]["blockHash"].as_str(), Some(block_hash));
+                        let mut values: Vec<_> = body["expr"].as_array().unwrap().iter()
+                            .map(|v| v["ExprInt"]["data"].as_i64().unwrap()).collect();
+                        values.sort_unstable();
+                        if h == 24 {
+                            assert_eq!(values, vec![1, 2]);
+                        } else {
+                            assert_eq!(values.len(), 1);
+                            assert!([1, 2].contains(&values[0]));
+                        }
+                    }
+                    assert_eq!(n765_at_height(&client, &b, h, observer.as_mut().unwrap(), active_log).await["postStateHash"].as_str(), Some(root));
+                    println!("N765 ACTIVATION EXPLORER PASS height={h}");
+                }
             }
 
             last_root.clear();

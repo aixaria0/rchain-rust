@@ -38,7 +38,7 @@ assert s.count(old)==1
 s=s.replace(old,"""                        if h == 10 {
                             let companion = SignedDeployData::sign(DeployData {
                                 attachments: Vec::new(),
-                                term: r#"@"n765-batch-companion"!(99)"#.to_string(),
+                                term: r#"@"n765-batch-companion"!(99) | new ex1 in { for (@a <<- ex1) { @"n765-signed-a"!(1) } | for (@a <<- ex1) { @"n765-signed-b"!(2) } | new n in { ex1!(*n) } }"#.to_string(),
                                 timestamp: h,
                                 phlo_price: 1,
                                 phlo_limit: 500_000,
@@ -62,6 +62,8 @@ old="                        if h >= 8 {"
 assert s.count(old)==1
 s=s.replace(old,"""                        if h == 10 {
                             assert_eq!(peer_rt.get_data(&received_root, &literal(r#""n765-batch-companion""#)).await.unwrap(), vec![literal("99")]);
+                            assert_eq!(peer_rt.get_data(&received_root, &literal(r#""n765-signed-a""#)).await.unwrap(), vec![literal("1")]);
+                            assert_eq!(peer_rt.get_data(&received_root, &literal(r#""n765-signed-b""#)).await.unwrap(), vec![literal("2")]);
                         }
                         if h >= 8 {""")
 p.write_text(s)

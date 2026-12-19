@@ -2373,11 +2373,29 @@ impl RuntimeManager {
         term: &str,
         hash: &StateHash,
     ) -> Result<CapturedReply, String> {
+        self.play_exploratory_deploy_with_cleanup(term, hash, JoinCleanupMode::Legacy).await
+    }
+
+    /// Simulate in the selected block's protocol context, whichever state snapshot is read.
+    pub async fn play_exploratory_deploy_at_height(
+        &self,
+        term: &str,
+        hash: &StateHash,
+        height: BlockHeight,
+    ) -> Result<CapturedReply, String> {
+        self.play_exploratory_deploy_with_cleanup(term, hash, join_cleanup_mode_at(height)).await
+    }
+
+    async fn play_exploratory_deploy_with_cleanup(
+        &self,
+        term: &str,
+        hash: &StateHash,
+        cleanup: JoinCleanupMode,
+    ) -> Result<CapturedReply, String> {
         let rand = Blake2b512Random::default_random();
         let mut return_rand = rand.copy();
         let return_channel = RhoName::apply_bytes(return_rand.next());
-        self.capture_results(hash, term, &rand, &return_channel)
-            .await
+        self.capture_results(hash, term, &rand, &return_channel, cleanup).await
     }
 
     async fn capture_results(
@@ -2386,6 +2404,7 @@ impl RuntimeManager {
         term: &str,
         rand: &Blake2b512Random,
         return_channel: &Par,
+        cleanup: JoinCleanupMode,
     ) -> Result<CapturedReply, String> {
         let request_started = Instant::now();
         // Fork a fresh, isolated play runtime at `start`: exploration must never mutate the shared
@@ -2393,7 +2412,7 @@ impl RuntimeManager {
         // reset/re-evaluate the shared space mid-block and corrupt the block's post-state hash).
         let fork_started = Instant::now();
         let runtime = self
-            .fork_play_runtime_with_mode(to_blake(start), self.effect_mode)
+            .fork_play_with_cleanup(to_blake(start), self.effect_mode, cleanup)
             .await?;
         read_path_census::record(read_path_census::Stage::Fork, fork_started.elapsed());
 

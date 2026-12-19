@@ -177,6 +177,9 @@ fn n765_signed_blocks_cross_boundary_on_an_independent_receiver() {
                         }
                         if h >= 8 {
                             assert_eq!(observed, match h { 8 => 0, 9 | 11 => 1, 10 => 2, _ => unreachable!() });
+                            let mut costs: Vec<_> = received.state.deploys.iter().map(|d| d.cost.cost).collect();
+                            costs.sort_unstable();
+                            println!("N765 ACTIVATION ROOT {h} {} {:?}", Blake2b256Hash::from_byte_array(received_root.as_bytes()).to_hex(), costs);
                             println!("N765 SIGNED PASS height={h} version={} readers={observed}", received.version);
                         }
                         tip = received.block_hash;
