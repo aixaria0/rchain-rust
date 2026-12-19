@@ -1,0 +1,55 @@
+name: Rholo 765 peek reproduction
+on:
+  push:
+    branches: ['triage/rholo-765-bf6a71f']
+    paths: ['tools/n765/**', '.github/workflows/n765.yml']
+permissions:
+  contents: read
+jobs:
+  reproduce:
+    if: github.repository == 'aixaria0/rchain-rust'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    env:
+      CARGO_NET_GIT_FETCH_WITH_CLI: 'true'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: harness
+          persist-credentials: false
+          sparse-checkout: |
+            tools/n765
+            tools/ci-apt-install.sh
+          sparse-checkout-cone-mode: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: dckc/js2rho
+          ref: 127d4495535d499c11bde999f46cd4f4cabe5ccd
+          path: js
+          persist-credentials: false
+          sparse-checkout: tools/rhocheck
+      - name: Build the locked checker
+        working-directory: js/tools/rhocheck
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 127d4495535d499c11bde999f46cd4f4cabe5ccd
+          test "$(grep -c 'bf6a71fff5d2db5fa389308ad95b0922cc74b457' Cargo.toml)" = 5
+          rustup toolchain install 1.95.0 --profile minimal
+          if ! command -v protoc; then sudo bash "$GITHUB_WORKSPACE/harness/tools/ci-apt-install.sh" protobuf-compiler libprotobuf-dev; fi
+          cargo build --locked --bin rhocheck
+          mkdir -p "$GITHUB_WORKSPACE/out"
+          { git rev-parse HEAD; rustc -Vv; cargo -V; sha256sum Cargo.toml Cargo.lock src/main.rs target/debug/rhocheck; } | tee "$GITHUB_WORKSPACE/out/build.txt"
+      - name: Run the unmodified CLI and inspect the tuplespace
+        working-directory: js/tools/rhocheck
+        run: |
+          set -euo pipefail
+          python3 "$GITHUB_WORKSPACE/harness/tools/n765/run.py" "$GITHUB_WORKSPACE/out"
+          git diff --exit-code -- Cargo.lock Cargo.toml src/main.rs
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: n765
+          path: out
+          if-no-files-found: warn
