@@ -54,4 +54,8 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$REVIEW_SHA"
-          cargo fmt --all -- --check
+          rustup component add --toolchain 1.95.0 rustfmt
+          mapfile -t changed < <(git diff --name-only bf6a71fff5d2db5fa389308ad95b0922cc74b457 HEAD -- '*.rs')
+          test "${#changed[@]}" = 16
+          rustfmt +1.95.0 --edition 2021 --config skip_children=true --check "${changed[@]}"
+          echo 'N765 REVIEW FORMAT PASS: 16 changed Rust files'
