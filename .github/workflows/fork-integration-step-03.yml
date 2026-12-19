@@ -1,0 +1,28 @@
+name: Fork integration step 03
+on:
+  push:
+    branches: ['integration/check-step-03']
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 81448651900246d88d4e59fa0bdc6c19a75e8e1f
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify integration source
+        run: |
+          test "$(git rev-parse HEAD)" = "81448651900246d88d4e59fa0bdc6c19a75e8e1f"
+          test "$(git rev-parse HEAD^1)" = "755008b5eadb6d8464b71062a33e0d7f7bc24ac5"
+          test "$(git rev-parse HEAD^2)" = "3a5e8b0aa12c8a75fb26304a9bd3e7cf6fc72307"
+          git diff --check HEAD^1 HEAD
+      - name: Verify pinned dependency guard
+        run: python3 tools/check-emsign-dependency-policy.py
+      - name: Install cargo-deny
+        run: cargo install --locked cargo-deny --version 0.20.2
+      - name: Audit dependency policy
+        run: cargo deny check
