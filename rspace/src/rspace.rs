@@ -119,6 +119,10 @@ where
         }
     }
 
+    pub fn join_cleanup_mode(&self) -> JoinCleanupMode {
+        self.join_cleanup_mode
+    }
+
     /// Opt in before sharing this space with a replay runtime. There is no live activation here.
     pub fn with_join_cleanup_mode(mut self, mode: JoinCleanupMode) -> Self {
         self.join_cleanup_mode = mode;
