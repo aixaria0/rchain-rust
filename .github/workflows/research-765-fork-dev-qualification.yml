@@ -46,7 +46,7 @@ jobs:
         run: |
           set -euo pipefail
           printf '\n' >> rholang/tests/execution.rs
-          cat tools/n765/fork_dev_baseline.rs tools/n765/fork_dev_fixed.rs tools/n765/fork_dev_history.rs >> rholang/tests/execution.rs
+          cat tools/n765/fork_dev_baseline.rs tools/n765/fork_dev_fixed.rs tools/n765/fork_dev_history.rs tools/n765/fork_dev_switch.rs >> rholang/tests/execution.rs
           CARGO_TARGET_DIR="$RUNNER_TEMP/n765-candidate-target" cargo test --locked -p rchain-rholang --test execution n765_dev_ -- --nocapture 2>&1 | tee "$RUNNER_TEMP/n765-candidate.log"
           test "$(grep -c '^N765 DEV COMMITMENT ' "$RUNNER_TEMP/n765-candidate.log")" = 1
           test "$(sed -n 's/^N765 DEV COMMITMENT //p' "$RUNNER_TEMP/n765-candidate.log")" = "$N765_OLD_COMMITMENT"
@@ -60,6 +60,8 @@ jobs:
             grep -Fx 'N765 DEV HISTORY REPLAY PASS 4' "$log"
           done
           diff -u <(grep '^N765 DEV HISTORY STEP ' "$RUNNER_TEMP/n765-dev.log") <(grep '^N765 DEV HISTORY STEP ' "$RUNNER_TEMP/n765-candidate.log")
+          grep -Fx 'N765 DEV SWITCH PASS legacy-replayed: two fresh readers, retained data, legacy waiter unchanged' "$RUNNER_TEMP/n765-candidate.log"
+          grep -Fx 'N765 DEV SWITCH PASS checkpoint: two fresh readers, retained data, legacy waiter unchanged' "$RUNNER_TEMP/n765-candidate.log"
       - name: Check RSpace, persistent readers, and scheduled matches
         working-directory: probe
         shell: bash
