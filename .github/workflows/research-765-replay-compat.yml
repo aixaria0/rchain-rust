@@ -37,7 +37,6 @@ jobs:
           printf '("", "", Vec::new())\n' > "$RUNNER_TEMP/n765-legacy.rs"
           export N765_FIXTURE="$RUNNER_TEMP/n765-legacy.rs"
           echo "N765_FIXTURE=$N765_FIXTURE" >> "$GITHUB_ENV"
-          echo "CARGO_TARGET_DIR=$RUNNER_TEMP/n765-target" >> "$GITHUB_ENV"
           cat harness/tools/n765/history_probe.rs >> old/rholang/tests/execution.rs
           cat harness/tools/n765/history_probe.rs >> candidate/rholang/tests/execution.rs
       - name: Record legacy trace and verify same-version replay
@@ -45,7 +44,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          N765_MODE=legacy cargo test --locked -p rchain-rholang --test execution n765_compare_legacy_trace_and_root -- --nocapture 2>&1 | tee "$RUNNER_TEMP/n765-old.log"
+          CARGO_TARGET_DIR="$RUNNER_TEMP/n765-target-legacy" N765_MODE=legacy cargo test --locked -p rchain-rholang --test execution n765_compare_legacy_trace_and_root -- --nocapture 2>&1 | tee "$RUNNER_TEMP/n765-old.log"
+          grep -E 'Compiling rchain-rspace.*old/rspace' "$RUNNER_TEMP/n765-old.log"
           grep '^N765 legacy self replay matches ' "$RUNNER_TEMP/n765-old.log"
           sha256sum "$N765_FIXTURE"
       - name: Replay the exact legacy trace on the candidate
@@ -53,5 +53,6 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          N765_MODE=candidate cargo test --locked -p rchain-rholang --test execution n765_compare_legacy_trace_and_root -- --nocapture 2>&1 | tee "$RUNNER_TEMP/n765-candidate.log"
+          CARGO_TARGET_DIR="$RUNNER_TEMP/n765-target-candidate" N765_MODE=candidate cargo test --locked -p rchain-rholang --test execution n765_compare_legacy_trace_and_root -- --nocapture 2>&1 | tee "$RUNNER_TEMP/n765-candidate.log"
+          grep -E 'Compiling rchain-rspace.*candidate/rspace' "$RUNNER_TEMP/n765-candidate.log"
           grep -E '^N765 compatibility=(root_matches|root_differs|trace_refusal|execution_refusal)' "$RUNNER_TEMP/n765-candidate.log"
