@@ -5,6 +5,7 @@ fn n765_spawn_loopback(
     bootstrap: &str,
     leader: Option<(&Path, &Path, &Path)>,
     join: Option<(&Path, &str, &Path, &Path)>,
+    leader_pin: Option<&str>,
 ) -> ChildGuard {
     assert!(bootstrap.contains("@127.0.0.1?"));
     let file = std::fs::File::create(log).unwrap();
@@ -27,6 +28,7 @@ fn n765_spawn_loopback(
             .arg("--expected-genesis-hash").arg(pin)
             .arg("--bonds-file").arg(bonds).arg("--wallets-file").arg(wallets);
     }
+    if let Some(pin) = leader_pin { command.arg("--expected-genesis-hash").arg(pin); }
     command.stdout(Stdio::from(file.try_clone().unwrap())).stderr(Stdio::from(file));
     ChildGuard(Some(command.spawn().expect("spawn isolated rnode")))
 }
@@ -49,6 +51,20 @@ fn n765_seed_store(src: &Path, dst: &Path) -> usize {
         }
     }
     copied
+}
+
+async fn n765_wait_http(client: &reqwest::Client, base: &str, node: &mut ChildGuard, log: &Path) {
+    let end = tokio::time::Instant::now() + Duration::from_secs(60);
+    loop {
+        if let Some(status) = node.exited() {
+            panic!("node exited ({status}) at {base}: {}", node_log_tail(log));
+        }
+        if let Ok(resp) = client.get(format!("{base}/version")).send().await {
+            if resp.status().is_success() { return; }
+        }
+        assert!(tokio::time::Instant::now() < end, "no HTTP at {base}: {}", node_log_tail(log));
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
 }
 
 async fn n765_at_height(
@@ -101,7 +117,7 @@ fn n765_loopback_peer_restarts_before_synthetic_boundary() {
         let (ap, bp) = ports.split_at(6);
         let conf = common::deploy_conf(&ad, &[ap[0], ap[1], ap[2], ap[3], ap[5]]);
         let identity = node_environment::create(&conf).unwrap();
-        let uri = PeerNode::from(identity, "127.0.0.1".into(), Port::new(ap[3]), Port::new(ap[4])).to_address();
+        let mut uri = PeerNode::from(identity.clone(), "127.0.0.1".into(), Port::new(ap[3]), Port::new(ap[4])).to_address();
         let fixture = &conf.casper.shards.primary().genesis_block_data;
         let (bonds, wallets) = (Path::new(&fixture.bonds_file), Path::new(&fixture.wallets_file));
         let peer_bonds = bd.join("bonds.txt");
@@ -116,15 +132,15 @@ fn n765_loopback_peer_restarts_before_synthetic_boundary() {
             std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
         }
         let client = reqwest::Client::builder().timeout(Duration::from_secs(10)).build().unwrap();
-        let a = format!("http://127.0.0.1:{}", ap[0]);
+        let mut a = format!("http://127.0.0.1:{}", ap[0]);
         let b = format!("http://127.0.0.1:{}", bp[0]);
-        let alog = ad.join("producer.log");
+        let mut alog = ad.join("producer-first.log");
         let blog = bd.join("receiver-first.log");
         let rlog = bd.join("receiver-restarted.log");
         let peer_config = bd.join("fixture.conf");
         std::fs::write(&peer_config, format!("casper.checkpoint-source = \"{a}\"\n")).unwrap();
-        let mut producer = n765_spawn_loopback(&ad, &alog, ap, &uri, Some((bonds, wallets, &key)), None);
-        wait_http(&client, &a).await;
+        let mut producer = n765_spawn_loopback(&ad, &alog, ap, &uri, Some((bonds, wallets, &key)), None, None);
+        n765_wait_http(&client, &a, &mut producer, &alog).await;
         let pin = genesis_hash(&client, &a, &mut producer, &alog).await;
         let domain = ChainDomain::from_hex(&pin).unwrap();
         let pk = PrivateKey::new(base16::decode(common::VALIDATOR_PRIV_HEX).unwrap());
@@ -166,13 +182,19 @@ fn n765_loopback_peer_restarts_before_synthetic_boundary() {
                 drop(producer);
                 let copied = n765_seed_store(&ad, &bd);
                 assert!(copied > 0, "offline seed must contain real databases");
-                producer = n765_spawn_loopback(&ad, &alog, ap, &uri, Some((bonds, wallets, &key)), None);
-                wait_http(&client, &a).await;
+                println!("N765 LOOPBACK copied {copied} offline databases");
+                let restart_ports = common::free_ports(6);
+                a = format!("http://127.0.0.1:{}", restart_ports[0]);
+                uri = PeerNode::from(identity.clone(), "127.0.0.1".into(), Port::new(restart_ports[3]), Port::new(restart_ports[4])).to_address();
+                std::fs::write(&peer_config, format!("casper.checkpoint-source = \"{a}\"\n")).unwrap();
+                alog = ad.join("producer-restarted.log");
+                producer = n765_spawn_loopback(&ad, &alog, &restart_ports, &uri, Some((bonds, wallets, &key)), None, Some(&pin));
+                n765_wait_http(&client, &a, &mut producer, &alog).await;
                 assert_eq!(genesis_hash(&client, &a, &mut producer, &alog).await, pin);
-                deploy = GrpcDeployService::connect("127.0.0.1", i32::from(ap[5]), 16 * 1024 * 1024).await.unwrap();
-                propose = GrpcProposeService::connect("127.0.0.1", i32::from(ap[2]), 16 * 1024 * 1024).await.unwrap();
-                let mut peer = n765_spawn_loopback(&bd, &blog, bp, &uri, None, observer_config);
-                wait_http(&client, &b).await;
+                deploy = GrpcDeployService::connect("127.0.0.1", i32::from(restart_ports[5]), 16 * 1024 * 1024).await.unwrap();
+                propose = GrpcProposeService::connect("127.0.0.1", i32::from(restart_ports[2]), 16 * 1024 * 1024).await.unwrap();
+                let mut peer = n765_spawn_loopback(&bd, &blog, bp, &uri, None, observer_config, None);
+                n765_wait_http(&client, &b, &mut peer, &blog).await;
                 assert_eq!(genesis_hash(&client, &b, &mut peer, &blog).await, pin);
                 let seeded = n765_at_height(&client, &b, 3, &mut peer, &blog).await;
                 assert_eq!(seeded["blockHash"].as_str(), Some(block_hash));
@@ -210,9 +232,9 @@ fn n765_loopback_peer_restarts_before_synthetic_boundary() {
                 let pid = observer.as_ref().unwrap().0.as_ref().unwrap().id();
                 let boot = get_json(&client, &format!("{b}/health")).await["bootId"].as_str().unwrap().to_string();
                 drop(observer.take());
-                let mut restarted = n765_spawn_loopback(&bd, &rlog, bp, &uri, None, observer_config);
+                let mut restarted = n765_spawn_loopback(&bd, &rlog, bp, &uri, None, observer_config, None);
                 assert_ne!(restarted.0.as_ref().unwrap().id(), pid);
-                wait_http(&client, &b).await;
+                n765_wait_http(&client, &b, &mut restarted, &rlog).await;
                 let new_boot = get_json(&client, &format!("{b}/health")).await["bootId"].as_str().unwrap().to_string();
                 assert_ne!(boot, new_boot);
                 assert_eq!(genesis_hash(&client, &b, &mut restarted, &rlog).await, pin);

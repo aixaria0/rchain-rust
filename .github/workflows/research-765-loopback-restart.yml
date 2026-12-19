@@ -12,6 +12,7 @@ jobs:
     env:
       CARGO_PROFILE_DEV_DEBUG: '0'
       CARGO_INCREMENTAL: '0'
+      MALLOC_CONF: 'stats_print:false'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -33,7 +34,7 @@ jobs:
           code=$?
           if [ "$code" -ne 0 ]; then
             for f in "${TMPDIR:-/tmp}"/rchain-it-n765-*/*.log; do
-              [ ! -f "$f" ] || { printf '\n==== %s ====\n' "$f"; tail -60 "$f"; }
+              [ ! -f "$f" ] || { printf '\n==== %s ====\n' "$f"; head -35 "$f"; grep -iE "error|refus|fail|checkpoint|bound|listen" "$f" | tail -65 || true; }
             done
             exit "$code"
           fi
