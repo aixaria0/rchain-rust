@@ -1,0 +1,35 @@
+name: Fork 765 join lifetime
+on:
+  push:
+    branches: ['research/765-peek-delivery']
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Confirm exact candidate
+        run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Install build dependencies
+        run: |
+          sudo tools/ci-apt-install.sh protobuf-compiler libprotobuf-dev
+          rustup component add rustfmt
+      - name: Verify the shared join lifetime
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo fmt --all -- --check
+          log=$(mktemp)
+          cargo test --locked -p rchain-rspace --lib ordinary_waiters_keep_the_shared_join_until_the_last_match 2>&1 | tee "$log"
+          grep -E '^test .*ordinary_waiters_keep_the_shared_join_until_the_last_match \.\.\. ok$' "$log"
+      - name: Check existing persistent continuation control
+        shell: bash
+        run: |
+          set -euo pipefail
+          log=$(mktemp)
+          cargo test --locked -p rchain-rspace --lib persistent_continuation_keeps_join_records_across_produces 2>&1 | tee "$log"
+          grep -E '^test .*persistent_continuation_keeps_join_records_across_produces \.\.\. ok$' "$log"

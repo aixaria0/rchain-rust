@@ -294,6 +294,7 @@ where
         &self,
         channels: &[C],
         data_candidates: &[ConsumeCandidate<C, A>],
+        ordinary_row_empty: bool,
     ) -> std::result::Result<(), crate::errors::RSpaceError> {
         let mut sorted = data_candidates.to_vec();
         sorted.sort_by(|a, b| b.datum_index.cmp(&a.datum_index));
@@ -304,7 +305,9 @@ where
                     .remove_datum(&candidate.channel, candidate.datum_index)
                     .await?;
             }
-            store.remove_join(&candidate.channel, channels).await?;
+            if ordinary_row_empty {
+                store.remove_join(&candidate.channel, channels).await?;
+            }
         }
         Ok(())
     }
@@ -394,10 +397,10 @@ where
         self.log_comm(comm);
         if !wk.persist {
             let store = self.current_store();
-            store
+            let ordinary_row_empty = store
                 .remove_continuation(&channels, continuation_index)
                 .await?;
-            self.remove_matched_datum_and_join(&channels, &data_candidates)
+            self.remove_matched_datum_and_join(&channels, &data_candidates, ordinary_row_empty)
                 .await?;
         } else {
             // A persistent continuation stays installed, so its join records must stay too; only the
@@ -938,6 +941,44 @@ mod tests {
             1,
             "the refused revert must not touch the committed state"
         );
+    }
+
+    #[tokio::test]
+    async fn ordinary_waiters_keep_the_shared_join_until_the_last_match() {
+        let s = space().await;
+        let channel = "shared".to_string();
+        let channels = vec![channel.clone()];
+        let patterns = vec!["p".to_string()];
+        for reader in ["first", "second"] {
+            assert!(s
+                .consume(
+                    &channels,
+                    &patterns,
+                    reader.to_string(),
+                    false,
+                    BTreeSet::new(),
+                )
+                .await
+                .unwrap()
+                .is_none());
+        }
+
+        let first = s
+            .produce(channel.clone(), "value1".to_string(), false)
+            .await
+            .unwrap()
+            .expect("one waiting reader receives the first value");
+        assert_eq!(s.get_joins(&channel).await.unwrap(), vec![channels.clone()]);
+        let second = s
+            .produce(channel.clone(), "value2".to_string(), false)
+            .await
+            .unwrap()
+            .expect("the other reader remains reachable");
+        let mut readers = [first.0.continuation.as_str(), second.0.continuation.as_str()];
+        readers.sort_unstable();
+        assert_eq!(readers, ["first", "second"]);
+        assert!(s.get_joins(&channel).await.unwrap().is_empty());
+        assert!(s.get_data(&channel).await.unwrap().is_empty());
     }
 
     #[tokio::test]
