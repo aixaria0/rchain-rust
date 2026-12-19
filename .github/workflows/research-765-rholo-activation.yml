@@ -1,0 +1,87 @@
+name: Rholo #765 release routing (synthetic activation)
+on:
+  push:
+    branches: ['research/765-rholo-activation']
+permissions:
+  contents: read
+env:
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_INCREMENTAL: '0'
+jobs:
+  signed:
+    if: github.repository == 'aixaria0/rchain-rust'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Check release-default rule selection
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v protoc; then sudo bash tools/ci-apt-install.sh protobuf-compiler libprotobuf-dev; fi
+          grep -F 'const JOIN_CLEANUP_INTRODUCED_IN: Option<i32> = None;' casper/src/runtime_manager.rs
+          cargo test --locked -p rchain-casper --lib unrelated_block_versions_do_not_enable_join_cleanup
+      - name: Run real Casper routing with a disposable release table
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 tools/n765/activation_synthetic.py 10
+          python3 tools/n765/activation_fixture_config.py
+          python3 tools/n765/activation_fixture_matrix.py
+          printf '\n' >> casper/tests/recovery_replay.rs
+          cat tools/n765/activation_signed.rs >> casper/tests/recovery_replay.rs
+          for scheduler in dfs fork-join gate relaxed-validated; do
+            for batch in 0 1; do
+              log="$RUNNER_TEMP/n765-$scheduler-$batch.log"
+              N765_SCHEDULER="$scheduler" N765_BATCH="$batch" cargo test --locked -p rchain-casper --test recovery_replay n765_signed_blocks_cross_boundary_on_an_independent_receiver -- --nocapture 2>&1 | tee "$log"
+              grep -Fx 'N765 SIGNED PASS height=9 version=1 readers=1' "$log"
+              grep -Fx 'N765 SIGNED PASS height=10 version=2 readers=2' "$log"
+              grep -Fx 'N765 SIGNED PASS height=11 version=2 readers=1' "$log"
+              echo "N765 ACTIVATION ACCEPTED $scheduler batch=$batch"
+            done
+          done
+      - name: Verify header validation, missing sidecars and reporting at the boundary
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat tools/n765/activation_sidecar.rs >> casper/tests/block_index.rs
+          cat tools/n765/activation_reporting.rs >> casper/tests/reporting.rs
+          cargo test --locked -p rchain-casper --test block_index n765_casper_checkpoint_replay_and_sidecar_boundary -- --nocapture 2>&1 | tee "$RUNNER_TEMP/n765-sidecar.log"
+          grep -Fx 'N765 CASPER PASS height=10 version=2' "$RUNNER_TEMP/n765-sidecar.log"
+          cargo test --locked -p rchain-casper --test reporting n765_reporter_replays_real_boundary_cleanup -- --nocapture 2>&1 | tee "$RUNNER_TEMP/n765-reporting.log"
+          grep -Fx 'N765 ACTIVATION REPORTING PASS' "$RUNNER_TEMP/n765-reporting.log"
+  loopback:
+    if: github.repository == 'aixaria0/rchain-rust'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      MALLOC_CONF: 'stats_print:false'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Set only the disposable release table and rule binding
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v protoc; then sudo bash tools/ci-apt-install.sh protobuf-compiler libprotobuf-dev; fi
+          python3 tools/n765/activation_synthetic.py 24
+          cat tools/n765/activation_loopback.rs >> node/tests/standalone_kill.rs
+      - name: Exercise process restart and loopback on real routing
+        shell: bash
+        run: |
+          set -uo pipefail
+          set +e
+          cargo test --locked -p rchain-node --test standalone_kill n765_loopback_peer_restarts_before_synthetic_boundary -- --nocapture 2>&1 | tee "$RUNNER_TEMP/n765-loopback.log"
+          rc=$?
+          if [ "$rc" -ne 0 ]; then
+            for f in "${TMPDIR:-/tmp}"/rchain-it-n765-*/*.log; do
+              [ ! -f "$f" ] || { printf '\n==== %s ====\n' "$f"; head -35 "$f"; grep -iE 'error|refus|fail|checkpoint|bound|listen' "$f" | tail -65 || true; }
+            done
+            exit "$rc"
+          fi
+          set -e
+          grep -Fx 'N765 LOOPBACK RESTART same directory, new process, same height 23 root' "$RUNNER_TEMP/n765-loopback.log"
+          grep -Fx 'N765 LOOPBACK PASS height=24 observations=2' "$RUNNER_TEMP/n765-loopback.log"
