@@ -4,6 +4,8 @@ on:
     branches: ['research/765-rholo-review-ci']
 permissions:
   contents: read
+env:
+  REVIEW_SHA: d8cf46a020842db88ba2a114859cee3105c6399b
 jobs:
   verify:
     if: github.repository == 'aixaria0/rchain-rust'
@@ -15,15 +17,14 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          ref: d8cf46a020842db88ba2a114859cee3105c6399b
           fetch-depth: 3
           persist-credentials: false
       - name: Verify the exact review commit, not the testing workflow
         shell: bash
         run: |
           set -euo pipefail
-          review="$(git rev-parse HEAD^)"
-          test "$(git diff --name-only "$review" HEAD)" = .github/workflows/research-765-rholo-review-ci.yml
-          git switch --detach "$review"
+          test "$(git rev-parse HEAD)" = "$REVIEW_SHA"
           git rev-parse HEAD
           grep -F 'const JOIN_CLEANUP_INTRODUCED_IN: Option<i32> = None;' casper/src/runtime_manager.rs
           git diff --exit-code bf6a71fff5d2db5fa389308ad95b0922cc74b457 HEAD -- models/src/block_version.rs
@@ -45,11 +46,12 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          ref: d8cf46a020842db88ba2a114859cee3105c6399b
           fetch-depth: 3
           persist-credentials: false
       - name: Check formatting on the review commit
         shell: bash
         run: |
           set -euo pipefail
-          git switch --detach HEAD^
+          test "$(git rev-parse HEAD)" = "$REVIEW_SHA"
           cargo fmt --all -- --check
