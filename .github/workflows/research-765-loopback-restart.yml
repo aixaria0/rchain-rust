@@ -1,0 +1,43 @@
+name: Fork 765 loopback receiver restart (synthetic)
+on:
+  push:
+    branches: ['research/765-loopback-restart']
+permissions:
+  contents: read
+jobs:
+  restart:
+    if: github.repository == 'aixaria0/rchain-rust'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Apply synthetic schedule to disposable checkout
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v protoc; then sudo bash tools/ci-apt-install.sh protobuf-compiler libprotobuf-dev; fi
+          python3 tools/n765/casper_ci_inject.py
+          git diff --exit-code -- models/src/block_version.rs
+          cat tools/n765/loopback_restart.rs >> node/tests/standalone_kill.rs
+      - name: Build and verify localhost nodes across a receiver restart
+        shell: bash
+        run: |
+          set -uo pipefail
+          cargo test --locked -p rchain-node --test standalone_kill n765_loopback_peer_restarts_before_synthetic_boundary -- --nocapture 2>&1 | tee "$RUNNER_TEMP/n765-restart.log"
+          code=$?
+          if [ "$code" -ne 0 ]; then
+            for f in /tmp/rchain-it-n765-*/*.log; do
+              [ ! -f "$f" ] || { printf '\n==== %s ====\n' "$f"; tail -60 "$f"; }
+            done
+            exit "$code"
+          fi
+          set -e
+          grep -Fx 'N765 LOOPBACK RESTART same directory, new process, same height 9 root' "$RUNNER_TEMP/n765-restart.log"
+          for entry in "8 observations=0" "9 observations=1" "10 observations=2" "11 observations=2"; do
+            test "$(grep -Fxc "N765 LOOPBACK PASS height=$entry" "$RUNNER_TEMP/n765-restart.log")" = 1
+          done
