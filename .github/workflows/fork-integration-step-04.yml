@@ -20,12 +20,12 @@ jobs:
           test "$(git rev-parse HEAD^1)" = "81448651900246d88d4e59fa0bdc6c19a75e8e1f"
           test "$(git rev-parse HEAD^2)" = "b47c6bc886a82840ad8a17e0196a83e22737edea"
           git diff --check HEAD^1 HEAD
+      - name: Install cargo-deny
+        run: cargo install --locked cargo-deny --version 0.20.2
       - name: Verify dependency guard
         run: python3 tools/check-emsign-dependency-policy.py
       - name: Audit dependency policy
-        run: |
-          cargo install --locked cargo-deny --version 0.20.2
-          cargo deny check
+        run: cargo deny check
   compile:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
