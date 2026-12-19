@@ -34,11 +34,20 @@ pub(crate) type MaybeActionResult<C, P, A, K> = std::result::Result<
 type MaybeProduceCandidate<C, P, A, K> =
     std::result::Result<Option<ProduceCandidate<C, P, A, K>>, crate::errors::RSpaceError>;
 
+/// Policy for the lifetime of an ordinary reverse join.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum JoinCleanupMode {
+    #[default]
+    Legacy,
+    PreserveWaiting,
+}
+
 /// The play tuple space (port of `RSpace` / `RSpaceOps`).
 pub struct RSpace<C, P, A, K> {
     history_repository: RwLock<Arc<HistoryRepository<C, P, A, K>>>,
     store: RwLock<Arc<dyn HotStore<C, P, A, K>>>,
     event_log: RwLock<Log>,
+    join_cleanup_mode: JoinCleanupMode,
     produce_counter: RwLock<BTreeMap<Produce, usize>>,
     installs: RwLock<BTreeMap<Vec<C>, Install<P, K>>>,
     pub(crate) lock_f: Arc<TwoStepLock<Blake2b256Hash>>,
@@ -99,6 +108,7 @@ where
             history_repository: RwLock::new(history_repository),
             store: RwLock::new(store),
             event_log: RwLock::new(Vec::new()),
+            join_cleanup_mode: JoinCleanupMode::Legacy,
             produce_counter: RwLock::new(BTreeMap::new()),
             installs: RwLock::new(BTreeMap::new()),
             lock_f: Arc::new(TwoStepLock::new()),
@@ -107,6 +117,13 @@ where
             last_native_changes: RwLock::new(Vec::new()),
             last_native_drain: RwLock::new(NativeDrain::default()),
         }
+    }
+
+    /// Opt in before sharing this space with a replay runtime. There is no block-level
+    /// activation in this backport; all existing constructors still select Legacy.
+    pub fn with_join_cleanup_mode(mut self, mode: JoinCleanupMode) -> Self {
+        self.join_cleanup_mode = mode;
+        self
     }
 
     /// Create both the play and replay spaces over the same store (port of
@@ -294,6 +311,7 @@ where
         &self,
         channels: &[C],
         data_candidates: &[ConsumeCandidate<C, A>],
+        ordinary_row_empty: bool,
     ) -> std::result::Result<(), crate::errors::RSpaceError> {
         let mut sorted = data_candidates.to_vec();
         sorted.sort_by(|a, b| b.datum_index.cmp(&a.datum_index));
@@ -304,7 +322,9 @@ where
                     .remove_datum(&candidate.channel, candidate.datum_index)
                     .await?;
             }
-            store.remove_join(&candidate.channel, channels).await?;
+            if self.join_cleanup_mode == JoinCleanupMode::Legacy || ordinary_row_empty {
+                store.remove_join(&candidate.channel, channels).await?;
+            }
         }
         Ok(())
     }
@@ -394,10 +414,10 @@ where
         self.log_comm(comm);
         if !wk.persist {
             let store = self.current_store();
-            store
+            let ordinary_row_empty = store
                 .remove_continuation(&channels, continuation_index)
                 .await?;
-            self.remove_matched_datum_and_join(&channels, &data_candidates)
+            self.remove_matched_datum_and_join(&channels, &data_candidates, ordinary_row_empty)
                 .await?;
         } else {
             // A persistent continuation stays installed, so its join records must stay too; only the

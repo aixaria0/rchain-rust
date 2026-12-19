@@ -28,5 +28,6 @@ async fn n765_dev_baseline() {
     assert!(result.succeeded(), "{:?}", result.errors);
     replay.check_replay_data().await.unwrap();
     assert_eq!(replay.create_checkpoint().await.unwrap().root, after.root);
+    println!("N765 DEV COMMITMENT {} {}", before.root.to_hex(), after.root.to_hex());
     println!("N765 DEV BASELINE PASS: one receipt, one waiter, retained datum, same replay root");
 }

@@ -443,11 +443,11 @@ where
         }
         if !wk.persist {
             let store = self.space.current_store();
-            store
+            let ordinary_row_empty = store
                 .remove_continuation(&channels, continuation_index)
                 .await?;
             self.space
-                .remove_matched_datum_and_join(&channels, &data_candidates)
+                .remove_matched_datum_and_join(&channels, &data_candidates, ordinary_row_empty)
                 .await?;
         } else {
             // Keep the join records of a persistent continuation (it stays installed); only the

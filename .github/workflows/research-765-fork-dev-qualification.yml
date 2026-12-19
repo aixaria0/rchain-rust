@@ -38,3 +38,18 @@ jobs:
           set -euo pipefail
           CARGO_TARGET_DIR="$RUNNER_TEMP/n765-exact-dev-target" cargo test --locked -p rchain-rholang --test execution n765_dev_baseline -- --nocapture 2>&1 | tee "$RUNNER_TEMP/n765-dev.log"
           grep -Fx 'N765 DEV BASELINE PASS: one receipt, one waiter, retained datum, same replay root' "$RUNNER_TEMP/n765-dev.log"
+          test "$(grep -c '^N765 DEV COMMITMENT ' "$RUNNER_TEMP/n765-dev.log")" = 1
+          echo "N765_OLD_COMMITMENT=$(sed -n 's/^N765 DEV COMMITMENT //p' "$RUNNER_TEMP/n765-dev.log")" >> "$GITHUB_ENV"
+      - name: Compare legacy roots and verify opt-in play and replay
+        working-directory: probe
+        shell: bash
+        run: |
+          set -euo pipefail
+          printf '\n' >> rholang/tests/execution.rs
+          cat tools/n765/fork_dev_baseline.rs tools/n765/fork_dev_fixed.rs >> rholang/tests/execution.rs
+          CARGO_TARGET_DIR="$RUNNER_TEMP/n765-candidate-target" cargo test --locked -p rchain-rholang --test execution n765_dev_ -- --nocapture 2>&1 | tee "$RUNNER_TEMP/n765-candidate.log"
+          test "$(grep -c '^N765 DEV COMMITMENT ' "$RUNNER_TEMP/n765-candidate.log")" = 1
+          test "$(sed -n 's/^N765 DEV COMMITMENT //p' "$RUNNER_TEMP/n765-candidate.log")" = "$N765_OLD_COMMITMENT"
+          grep -Fx 'N765 DEV FIXED PASS: two receipts, zero waiters, retained datum, same replay root' "$RUNNER_TEMP/n765-candidate.log"
+          grep -E 'Compiling rchain-rspace.*exact-dev/rspace' "$RUNNER_TEMP/n765-dev.log"
+          grep -E 'Compiling rchain-rspace.*probe/rspace' "$RUNNER_TEMP/n765-candidate.log"
