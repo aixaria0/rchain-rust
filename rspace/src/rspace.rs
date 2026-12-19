@@ -974,7 +974,10 @@ mod tests {
             .await
             .unwrap()
             .expect("the other reader remains reachable");
-        let mut readers = [first.0.continuation.as_str(), second.0.continuation.as_str()];
+        let mut readers = [
+            first.0.continuation.as_str(),
+            second.0.continuation.as_str(),
+        ];
         readers.sort_unstable();
         assert_eq!(readers, ["first", "second"]);
         assert!(s.get_joins(&channel).await.unwrap().is_empty());

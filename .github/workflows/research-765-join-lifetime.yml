@@ -33,3 +33,10 @@ jobs:
           log=$(mktemp)
           cargo test --locked -p rchain-rspace --lib persistent_continuation_keeps_join_records_across_produces 2>&1 | tee "$log"
           grep -E '^test .*persistent_continuation_keeps_join_records_across_produces \.\.\. ok$' "$log"
+      - name: Check two readers and replay in the runtime
+        shell: bash
+        run: |
+          set -euo pipefail
+          log=$(mktemp)
+          cargo test --locked -p rchain-rholang --test execution two_waiting_peeks_keep_one_published_datum_in_play_and_replay 2>&1 | tee "$log"
+          grep -E '^test .*two_waiting_peeks_keep_one_published_datum_in_play_and_replay \.\.\. ok$' "$log"
