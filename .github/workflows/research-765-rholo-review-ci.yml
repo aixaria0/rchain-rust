@@ -1,0 +1,55 @@
+name: Rholo #765 clean review branch verification
+on:
+  push:
+    branches: ['research/765-rholo-review-ci']
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.repository == 'aixaria0/rchain-rust'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Verify the exact review commit, not the testing workflow
+        shell: bash
+        run: |
+          set -euo pipefail
+          review="$(git rev-parse HEAD^)"
+          test "$(git diff --name-only "$review" HEAD)" = .github/workflows/research-765-rholo-review-ci.yml
+          git switch --detach "$review"
+          git rev-parse HEAD
+          grep -F 'const JOIN_CLEANUP_INTRODUCED_IN: Option<i32> = None;' casper/src/runtime_manager.rs
+          git diff --exit-code bf6a71fff5d2db5fa389308ad95b0922cc74b457 HEAD -- models/src/block_version.rs
+          if ! command -v protoc; then sudo bash tools/ci-apt-install.sh protobuf-compiler libprotobuf-dev; fi
+      - name: Exercise default shipping rule and regression in the real review tree
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --locked -p rchain-rspace --lib
+          cargo test --locked -p rchain-rholang --test execution
+          cargo test --locked -p rchain-casper --lib unrelated_block_versions_do_not_enable_join_cleanup
+          for suite in block_index reporting exploratory_reply scheduler; do
+            cargo test --locked -p rchain-casper --test "$suite"
+          done
+  format:
+    if: github.repository == 'aixaria0/rchain-rust'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Check formatting on the review commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          git switch --detach HEAD^
+          cargo fmt --all -- --check
