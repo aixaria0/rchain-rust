@@ -1,0 +1,52 @@
+name: Fork integration step 04
+on:
+  push:
+    branches: ['integration/check-step-04']
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ec8e3ba1fe8011269f7ed12c7bbf51ac53064dac
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Confirm staged source
+        run: |
+          test "$(git rev-parse HEAD)" = "ec8e3ba1fe8011269f7ed12c7bbf51ac53064dac"
+          test "$(git rev-parse HEAD^1)" = "81448651900246d88d4e59fa0bdc6c19a75e8e1f"
+          test "$(git rev-parse HEAD^2)" = "b47c6bc886a82840ad8a17e0196a83e22737edea"
+          git diff --check HEAD^1 HEAD
+      - name: Verify dependency guard
+        run: python3 tools/check-emsign-dependency-policy.py
+      - name: Audit dependency policy
+        run: |
+          cargo install --locked cargo-deny --version 0.20.2
+          cargo deny check
+  compile:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ec8e3ba1fe8011269f7ed12c7bbf51ac53064dac
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Confirm staged source
+        run: |
+          test "$(git rev-parse HEAD)" = "ec8e3ba1fe8011269f7ed12c7bbf51ac53064dac"
+          test "$(git rev-parse HEAD^1)" = "81448651900246d88d4e59fa0bdc6c19a75e8e1f"
+          test "$(git rev-parse HEAD^2)" = "b47c6bc886a82840ad8a17e0196a83e22737edea"
+          git diff --check HEAD^1 HEAD
+      - name: Install build dependencies
+        run: |
+          rustup component add rustfmt
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get -o Acquire::Retries=3 install -y protobuf-compiler libprotobuf-dev
+      - name: Check formatting and compile recovery code
+        run: |
+          cargo fmt --all -- --check
+          cargo check --locked -p rchain-casper -p rchain-node
