@@ -1,0 +1,80 @@
+name: Fork 765 js2rho compatibility
+on:
+  push:
+    branches: ['research/765-js2rho-compat']
+permissions:
+  contents: read
+jobs:
+  checker:
+    if: github.repository == 'aixaria0/rchain-rust'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 51bb5ca4284cc8a3b358617aabebaed37a53bf53
+          path: candidate
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 3be2ae84a2c145fd536ce69eafe30d3c7ac2f2c3
+          path: evidence
+          sparse-checkout: tools/n765
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: dckc/js2rho
+          ref: 127d4495535d499c11bde999f46cd4f4cabe5ccd
+          path: js
+          sparse-checkout: tools/rhocheck
+          persist-credentials: false
+      - name: Install build tools
+        run: |
+          rustup toolchain install 1.95.0 --profile minimal
+          if ! command -v protoc; then sudo bash candidate/tools/ci-apt-install.sh protobuf-compiler libprotobuf-dev; fi
+      - name: Bind all five dependencies to the pinned candidate
+        working-directory: js/tools/rhocheck
+        run: |
+          set -euo pipefail
+          test "$(git -C "$GITHUB_WORKSPACE/candidate" rev-parse HEAD)" = "51bb5ca4284cc8a3b358617aabebaed37a53bf53"
+          test "$(git -C "$GITHUB_WORKSPACE/evidence" rev-parse HEAD)" = "3be2ae84a2c145fd536ce69eafe30d3c7ac2f2c3"
+          test "$(git rev-parse HEAD)" = "127d4495535d499c11bde999f46cd4f4cabe5ccd"
+          python3 - <<'PY'
+          import json, os, pathlib
+          base = pathlib.Path(os.environ['GITHUB_WORKSPACE']) / 'candidate'
+          file = pathlib.Path('Cargo.toml')
+          source = file.read_text()
+          for name in ('rholang','models','rspace','shared','crypto'):
+              old = f'rchain-{name} = {{ git = "https://github.com/rhovision-org/rholo", rev = "bf6a71fff5d2db5fa389308ad95b0922cc74b457" }}'
+              assert source.count(old) == 1, name
+              source = source.replace(old, f'rchain-{name} = {{ path = {json.dumps(str(base / name))} }}')
+          file.write_text(source)
+          PY
+          cargo +1.95.0 metadata --format-version 1 > "$RUNNER_TEMP/rho-resolved.json"
+          python3 - <<'PY'
+          import json, os, pathlib
+          root = pathlib.Path(os.environ['GITHUB_WORKSPACE']) / 'candidate'
+          packages = json.loads((pathlib.Path(os.environ['RUNNER_TEMP']) / 'rho-resolved.json').read_text())['packages']
+          for name in ('rholang','models','rspace','shared','crypto'):
+              matches = [p for p in packages if p['name'] == f'rchain-{name}']
+              assert len(matches) == 1 and matches[0]['source'] is None, name
+              assert pathlib.Path(matches[0]['manifest_path']).resolve() == (root / name / 'Cargo.toml').resolve(), name
+          print('Resolved all five Rholo dependencies exclusively from candidate 51bb5ca4284cc8a3b358617aabebaed37a53bf53.')
+          PY
+          cargo +1.95.0 build --locked --bin rhocheck
+          git diff --exit-code -- src/main.rs
+      - name: Verify the original example through rhocheck
+        working-directory: js/tools/rhocheck
+        run: |
+          python3 - <<'PY'
+          import collections, os, pathlib, subprocess
+          fixture = pathlib.Path(os.environ['GITHUB_WORKSPACE']) / 'evidence/tools/n765/original.rho'
+          for i in range(10):
+              result = subprocess.run(['target/debug/rhocheck','--eval',str(fixture)],capture_output=True,text=True,check=True,timeout=20)
+              lines = [v.split(': ',1)[-1].strip() for v in result.stdout.splitlines() if not v.startswith(('STATE ','WAITING '))]
+              assert collections.Counter(lines) == {'"A"':1,'"B"':1}, (i,lines,result.stderr)
+          print('rhocheck compatibility PASS: A and B exactly once, in either order, in 10/10 runs.')
+          PY
