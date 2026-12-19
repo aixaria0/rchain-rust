@@ -1,7 +1,7 @@
-name: Fork 765 historical replay check
+name: Fork 765 legacy peek replay
 on:
   push:
-    branches: ['research/765-replay-compat']
+    branches: ['research/765-replay-peeks']
 permissions:
   contents: read
 jobs:
