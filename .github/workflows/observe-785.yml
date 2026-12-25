@@ -1,0 +1,44 @@
+name: ERTP independent work before isolated conflicts
+on:
+  push:
+    branches: [aria/785-isolated-independent-control-9079e14b]
+permissions:
+  contents: read
+jobs:
+  observe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      SOURCE: 9079e14b6d400e17d47b93babd807259e8207830
+      RNODE_IMAGE: rnode:local
+      DEVNET_NODE_ENV: RNODE_TRACE_DIR=/var/lib/rnode/traces
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Pin the unmodified source and driver
+        run: |
+          test "$(git rev-parse HEAD^)" = "$SOURCE"
+          cp tools/observe-785.py "$RUNNER_TEMP/"
+          git checkout --detach "$SOURCE"
+          test -z "$(git status --porcelain)"
+          git rev-parse HEAD
+          sha256sum tools/ertp-docker-e2e.py
+      - name: Build the original image
+        run: |
+          tools/devnet.sh build
+          docker image inspect --format 'image_id={{.Id}}' rnode:local
+      - name: Add an independent isolated mint ahead of the two conflicts, preserve all requirements
+        run: GITHUB_SHA="$SOURCE" python3 -u "$RUNNER_TEMP/observe-785.py" --profile consensus
+      - name: Preserve observations and isolated validator logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: branch-probes-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            target/ertp-docker-e2e/run-*/result.json
+            target/ertp-docker-e2e/run-*/branch.jsonl
+            target/ertp-docker-e2e/run-*/validator-*.log
+          if-no-files-found: error
+          retention-days: 14
